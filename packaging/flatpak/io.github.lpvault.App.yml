@@ -1,0 +1,41 @@
+id: io.github.lpvault.App
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: lp-gtk
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  # Screen-lock and suspend auto-lock monitors (read-only D-Bus signals)
+  - --system-talk-name=org.freedesktop.login1
+  - --talk-name=org.gnome.ScreenSaver
+  - --talk-name=org.freedesktop.ScreenSaver
+  # Keyring uses org.freedesktop.portal.Secret automatically via oo7 inside Flatpak;
+  # no broad --filesystem=home permission is needed.
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/lpvault/cargo
+
+modules:
+  - name: lpvault
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --offline -p lp-gtk -p lp-cli
+      - install -Dm755 target/release/lp-gtk /app/bin/lp-gtk
+      - install -Dm755 target/release/lp-cli /app/bin/lp-cli
+      - install -Dm644 data/io.github.lpvault.App.desktop.in /app/share/applications/io.github.lpvault.App.desktop
+      - install -Dm644 data/io.github.lpvault.App.metainfo.xml.in /app/share/metainfo/io.github.lpvault.App.metainfo.xml
+      - install -Dm644 data/icons/hicolor/scalable/apps/io.github.lpvault.App.svg /app/share/icons/hicolor/scalable/apps/io.github.lpvault.App.svg
+    sources:
+      - type: dir
+        path: ../..
+      # For offline Flathub submissions, generate cargo-sources.json via flatpak-cargo-generator:
+      # - cargo-sources.json

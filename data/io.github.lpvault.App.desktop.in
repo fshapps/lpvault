@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=LPVault
+GenericName=Password Manager
+Comment=Native Linux desktop client for LastPass
+Exec=lp-gtk
+Icon=io.github.lpvault.App
+Terminal=false
+Type=Application
+Categories=Utility;Security;GTK;
+Keywords=password;vault;lastpass;totp;2fa;security;
+StartupNotify=true
+StartupWMClass=io.github.lpvault.App

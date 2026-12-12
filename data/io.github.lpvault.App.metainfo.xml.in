@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.lpvault.App</id>
+  <name>LPVault</name>
+  <summary>Native Linux client for LastPass</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>
+      LPVault is a fast, memory-safe, Linux-native desktop client for LastPass
+      written in Rust with GTK4 and libadwaita.
+    </p>
+    <ul>
+      <li>Pure-Rust LastPass protocol client with PBKDF2-SHA256, AES-256-CBC/ECB/GCM, and RSA-OAEP shared folder decryption</li>
+      <li>Full multi-factor authentication support (TOTP, YubiKey OTP, Duo, and LastPass Authenticator Push)</li>
+      <li>Built-in RFC 6238 TOTP authenticator codes and CSPRNG password/passphrase generator</li>
+      <li>Wayland and X11 clipboard auto-clear, AES-256-GCM offline vault cache, and automatic locking on screen lock or suspend</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.lpvault.App.desktop</launchable>
+  <developer id="io.github.lpvault">
+    <name>LPVault Contributors</name>
+  </developer>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-12">
+      <description>
+        <p>Initial release of LPVault for Linux.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -1,0 +1,65 @@
+.lp-monogram {
+    border-radius: 9999px;
+    font-weight: 700;
+    font-size: 14px;
+    min-width: 36px;
+    min-height: 36px;
+    background-color: alpha(@accent_bg_color, 0.16);
+    color: @accent_color;
+}
+
+.lp-totp-code {
+    font-family: monospace;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 2px;
+}
+
+.lp-mono {
+    font-family: monospace;
+}
+
+.lp-strength-weak {
+    color: @error_color;
+    font-weight: 600;
+}
+
+.lp-strength-fair {
+    color: @warning_color;
+    font-weight: 600;
+}
+
+.lp-strength-good {
+    color: @accent_color;
+    font-weight: 600;
+}
+
+.lp-strength-strong {
+    color: @success_color;
+    font-weight: 600;
+}
+
+.lp-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    background-color: alpha(@accent_bg_color, 0.14);
+    color: @accent_color;
+}
+
+.lp-share-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    background-color: alpha(@success_color, 0.16);
+    color: @success_color;
+}
+
+.lp-demo-banner {
+    background-color: alpha(@warning_color, 0.16);
+    color: @warning_color;
+    padding: 6px 12px;
+    font-weight: 600;
+}

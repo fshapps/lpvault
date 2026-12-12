@@ -1,0 +1,18 @@
+[package]
+name = "lp-gtk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+gtk4.workspace = true
+libadwaita.workspace = true
+lp-core = { path = "../lp-core" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zbus.workspace = true
+zeroize.workspace = true

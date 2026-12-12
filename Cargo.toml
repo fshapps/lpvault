@@ -1,0 +1,59 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lp-core",
+    "crates/lp-cli",
+    "crates/lp-gtk",
+]
+
+[workspace.package]
+version = "0.1.2"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+# Cryptography & security
+aes = "0.8"
+aes-gcm = "0.10"
+base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc"] }
+cipher = { version = "0.4", features = ["block-padding", "alloc"] }
+data-encoding = "2.6"
+ecb = { version = "0.1", features = ["alloc"] }
+hex = "0.4"
+hkdf = "0.12"
+hmac = "0.12"
+libc = "0.2"
+pbkdf2 = { version = "0.12", features = ["hmac"] }
+rand = "0.8"
+rsa = "0.9"
+sha1 = "0.10"
+sha2 = "0.10"
+subtle = "2.6"
+zeroize = { version = "1.8", features = ["derive"] }
+
+# Networking & serialization
+quick-xml = "0.37"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "cookies", "gzip", "charset", "http2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+
+# Linux desktop & storage
+async-channel = "2"
+clap = { version = "4", features = ["derive"] }
+directories = "5"
+futures-util = "0.3"
+gtk4 = { version = "0.9", features = ["v4_12"] }
+libadwaita = { version = "0.7", features = ["v1_5"] }
+oo7 = { version = "0.4", default-features = false, features = ["tokio", "native_crypto"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+# Testing
+tempfile = "3"
+wiremock = "0.6"
