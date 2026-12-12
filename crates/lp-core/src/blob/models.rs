@@ -254,12 +254,28 @@ impl Vault {
         set.into_iter().collect()
     }
 
-    /// Look up the encryption key for a given optional `share_id`.
+    /// Look up a shared folder by ID.
+    pub fn share_by_id(&self, share_id: &str) -> Option<&SharedFolder> {
+        self.shares.iter().find(|s| s.id == share_id)
+    }
+
+    /// Look up the encryption key for a given `share_id`.
     pub fn share_key(&self, share_id: &str) -> Option<&[u8; KEY_LEN]> {
-        self.shares
-            .iter()
-            .find(|s| s.id == share_id)
-            .map(|s| &s.key)
+        self.share_by_id(share_id).map(|s| &s.key)
+    }
+
+    /// Returns `true` if the account belongs to a read-only shared folder.
+    pub fn is_account_readonly(&self, account: &Account) -> bool {
+        account
+            .share_id
+            .as_deref()
+            .and_then(|sid| self.share_by_id(sid))
+            .is_some_and(|s| s.readonly)
+    }
+
+    /// All shared folders that the user has write access to.
+    pub fn writable_shares(&self) -> Vec<&SharedFolder> {
+        self.shares.iter().filter(|s| !s.readonly).collect()
     }
 }
 

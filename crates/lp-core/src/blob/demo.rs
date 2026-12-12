@@ -212,6 +212,8 @@ pub fn build_demo_vault_blob(decryption_key: &DecryptionKey) -> (Vec<u8>, Privat
     ); // share name
     push_item(&mut shar, b"0"); // readonly
     push_item(&mut shar, b"1"); // can_administer
+    push_item(&mut shar, b"1"); // give
+    push_item(&mut shar, b"non-key-metadata"); // field 6 metadata (verifies RSA field 1 takes priority)
     push_chunk(&mut out, b"SHAR", &shar);
 
     let shared_items = [
@@ -249,6 +251,43 @@ pub fn build_demo_vault_blob(decryption_key: &DecryptionKey) -> (Vec<u8>, Privat
         let acct = encode_acct(spec, &share_key);
         push_chunk(&mut out, b"ACCT", &acct);
     }
+
+    // Add a second read-only SHAR shared folder to test read-only UI guards
+    let ro_share_key: [u8; KEY_LEN] = [0x3c; KEY_LEN];
+    let ro_enc_share_key = rsa_key
+        .to_public_key()
+        .encrypt(
+            &mut rng,
+            Oaep::new::<Sha1>(),
+            hex::encode(ro_share_key).as_bytes(),
+        )
+        .expect("RSA encrypt succeeds");
+    let mut ro_shar = Vec::new();
+    push_item(&mut ro_shar, b"9002"); // share id
+    push_item(&mut ro_shar, hex::encode(ro_enc_share_key).as_bytes());
+    push_item(
+        &mut ro_shar,
+        encrypt_form_cbc_b64(b"Shared-Finance", &ro_share_key).as_bytes(),
+    );
+    push_item(&mut ro_shar, b"1"); // readonly
+    push_item(&mut ro_shar, b"0"); // can_administer
+    push_chunk(&mut out, b"SHAR", &ro_shar);
+
+    let ro_item = AcctSpec {
+        id: "2003",
+        name: "Expense Portal (View Only)",
+        group: "Accounting",
+        url: "https://expenses.internal.example.com",
+        note: "Shared read-only login for monthly reporting.",
+        fav: false,
+        username: "finance-viewer",
+        password: "R7!pL3#qW9@xN5$kM2&v",
+        pw_protect: false,
+        is_sn: false,
+        note_type: "",
+        totp: "",
+    };
+    push_chunk(&mut out, b"ACCT", &encode_acct(&ro_item, &ro_share_key));
 
     (out, PrivateKey::from_rsa(rsa_key))
 }

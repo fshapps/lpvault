@@ -173,6 +173,85 @@ impl LastPassClient {
         }
         Ok(())
     }
+
+    /// Move an existing account between the personal vault and a shared folder (or between two
+    /// shared folders) using `lastpass/api.php` (`cmd=uploadaccounts`), matching
+    /// `lastpass-cli/endpoints-share.c::lastpass_share_move`.
+    ///
+    /// `dest_key` must be the destination shared folder's 32-byte key (if `account.share_id` is
+    /// `Some`) or the user's personal [`DecryptionKey`] (if moving to the personal vault).
+    pub async fn move_account_share(
+        &self,
+        session: &Session,
+        dest_key: &[u8; KEY_LEN],
+        account: &Account,
+        orig_share_id: Option<&str>,
+    ) -> Result<()> {
+        if account.share_id.as_deref() == orig_share_id {
+            return Ok(());
+        }
+
+        let url = self.endpoint_url(session.server.as_deref(), "lastpass/api.php")?;
+        let enc_name = encrypt_form_cbc_b64(account.name.as_bytes(), dest_key);
+        let enc_group = encrypt_form_cbc_b64(account.group.as_bytes(), dest_key);
+        let enc_user = encrypt_form_cbc_b64(account.username.as_bytes(), dest_key);
+        let enc_pass = encrypt_form_cbc_b64(account.password.expose().as_bytes(), dest_key);
+        let enc_note = encrypt_form_cbc_b64(account.note.expose().as_bytes(), dest_key);
+        let enc_totp = account
+            .totp_secret
+            .as_ref()
+            .filter(|t| !t.is_empty())
+            .map(|t| encrypt_form_cbc_b64(t.expose().as_bytes(), dest_key))
+            .unwrap_or_default();
+
+        let url_field = if account.is_secure_note && account.url.is_empty() {
+            "http://sn".to_string()
+        } else {
+            account.url.clone()
+        };
+        let url_hex = hex::encode(url_field.as_bytes());
+
+        let mut params = vec![
+            ("token".to_string(), session.token.to_string()),
+            ("cmd".to_string(), "uploadaccounts".to_string()),
+            ("aid0".to_string(), account.id.clone()),
+            ("name0".to_string(), enc_name),
+            ("grouping0".to_string(), enc_group),
+            ("url0".to_string(), url_hex),
+            ("username0".to_string(), enc_user),
+            ("password0".to_string(), enc_pass),
+            (
+                "pwprotect0".to_string(),
+                if account.pw_protect { "on" } else { "off" }.into(),
+            ),
+            ("extra0".to_string(), enc_note),
+            ("totp0".to_string(), enc_totp),
+            ("todelete".to_string(), account.id.clone()),
+        ];
+
+        if let Some(dest_sid) = &account.share_id {
+            params.push(("sharedfolderid".to_string(), dest_sid.clone()));
+        }
+        if let Some(orig_sid) = orig_share_id {
+            params.push(("origsharedfolderid".to_string(), orig_sid.to_string()));
+        }
+
+        let resp = self
+            .http()
+            .post(url)
+            .header(
+                reqwest::header::COOKIE,
+                format!("PHPSESSID={}", session.session_id.as_str()),
+            )
+            .form(&params)
+            .send()
+            .await?;
+        if resp.status().as_u16() == 403 {
+            return Err(LpError::SessionExpired);
+        }
+        let body = resp.error_for_status()?.text().await?;
+        crate::protocol::xml::parse_api_response_ok(&body)
+    }
 }
 
 #[cfg(test)]
@@ -386,6 +465,77 @@ mod tests {
 
         let res = client.submit_otp(&otp_challenge, "999888", true).await.unwrap();
         assert!(matches!(res, LoginOutcome::Authenticated { .. }));
+    }
+
+    #[tokio::test]
+    async fn shared_folder_upsert_and_move_account_flow() {
+        let server = MockServer::start().await;
+        let client = LastPassClient::with_base_url(&server.uri(), true).unwrap();
+
+        Mock::given(method("POST"))
+            .and(path("/iterations.php"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("100"))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/login.php"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<response><ok uid="55" sessionid="sess-sh" token="tok-sh" accts_version="5"/></response>"#,
+            ))
+            .mount(&server)
+            .await;
+
+        // Creating an item in shared folder 9001 must send sharedfolderid=9001
+        Mock::given(method("POST"))
+            .and(path("/show_website.php"))
+            .and(body_string_contains("sharedfolderid=9001"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(r#"<response><result action="add" aid="88888"/></response>"#),
+            )
+            .mount(&server)
+            .await;
+
+        // Moving an item from shared folder 9001 to personal vault calls lastpass/api.php
+        Mock::given(method("POST"))
+            .and(path("/lastpass/api.php"))
+            .and(body_string_contains("cmd=uploadaccounts"))
+            .and(body_string_contains("origsharedfolderid=9001"))
+            .and(body_string_contains("todelete=88888"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(r#"<lastpass rc="OK"><ok/></lastpass>"#),
+            )
+            .mount(&server)
+            .await;
+
+        let (session, key) = match client.login(DEMO_EMAIL, DEMO_PASSWORD, None).await.unwrap() {
+            LoginOutcome::Authenticated {
+                session,
+                decryption_key,
+            } => (session, decryption_key),
+            other => panic!("expected Authenticated, got {other:?}"),
+        };
+
+        let share_key = [0x5au8; KEY_LEN];
+        let mut shared_acc = Account::new_login("Team DB", "https://db.team.local", "ops", "p@ss");
+        shared_acc.share_id = Some("9001".to_string());
+        shared_acc.share_name = Some("Shared-Engineering".to_string());
+
+        let new_id = client
+            .upsert_account(&session, &share_key, &shared_acc)
+            .await
+            .unwrap();
+        assert_eq!(new_id, "88888");
+
+        shared_acc.id = new_id;
+        shared_acc.share_id = None;
+        shared_acc.share_name = None;
+        client
+            .move_account_share(&session, key.as_bytes(), &shared_acc, Some("9001"))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

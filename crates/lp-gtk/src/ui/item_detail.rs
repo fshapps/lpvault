@@ -99,7 +99,14 @@ impl ItemDetail {
             self.content_box.remove(&child);
         }
 
-        let clear_secs = self.state.borrow().config.clipboard_clear_seconds;
+        let (clear_secs, is_readonly) = {
+            let st = self.state.borrow();
+            let ro = st
+                .active
+                .as_ref()
+                .is_some_and(|a| a.vault.is_account_readonly(acc));
+            (st.config.clipboard_clear_seconds, ro)
+        };
 
         // --- Header Card ---
         let header_row = gtk::Box::new(Orientation::Horizontal, 14);
@@ -139,6 +146,12 @@ impl ItemDetail {
             pills.append(&folder_pill);
         }
 
+        if is_readonly {
+            let ro_pill = gtk::Label::new(Some("Read-Only"));
+            ro_pill.add_css_class("lp-readonly-badge");
+            pills.append(&ro_pill);
+        }
+
         title_col.append(&title);
         title_col.append(&pills);
 
@@ -151,8 +164,13 @@ impl ItemDetail {
         } else {
             "non-starred-symbolic"
         });
-        fav_btn.set_tooltip_text(Some("Toggle Favorite"));
+        fav_btn.set_tooltip_text(Some(if is_readonly {
+            "Read-only shared folder item cannot be modified"
+        } else {
+            "Toggle Favorite"
+        }));
         fav_btn.add_css_class("flat");
+        fav_btn.set_sensitive(!is_readonly);
         {
             let acc_clone = acc.clone();
             let cb = self.on_toggle_favorite.clone();
@@ -160,7 +178,12 @@ impl ItemDetail {
         }
 
         let edit_btn = gtk::Button::from_icon_name("document-edit-symbolic");
-        edit_btn.set_tooltip_text(Some("Edit Item"));
+        edit_btn.set_tooltip_text(Some(if is_readonly {
+            "Read-only shared folder item cannot be edited"
+        } else {
+            "Edit Item"
+        }));
+        edit_btn.set_sensitive(!is_readonly);
         {
             let acc_clone = acc.clone();
             let cb = self.on_edit.clone();
@@ -168,8 +191,13 @@ impl ItemDetail {
         }
 
         let del_btn = gtk::Button::from_icon_name("user-trash-symbolic");
-        del_btn.set_tooltip_text(Some("Delete Item"));
+        del_btn.set_tooltip_text(Some(if is_readonly {
+            "Read-only shared folder item cannot be deleted"
+        } else {
+            "Delete Item"
+        }));
         del_btn.add_css_class("destructive-action");
+        del_btn.set_sensitive(!is_readonly);
         {
             let acc_clone = acc.clone();
             let cb = self.on_delete.clone();

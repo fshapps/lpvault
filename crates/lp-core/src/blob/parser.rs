@@ -93,13 +93,21 @@ fn item_decrypt_secret(items: &[&[u8]], idx: usize, key: &[u8; KEY_LEN]) -> Resu
     Ok(SecretString::new(String::from_utf8_lossy(&pt).into_owned()))
 }
 
-fn decode_url_field(raw: &[u8]) -> String {
+fn decode_url_field(raw: &[u8], key: &[u8; KEY_LEN]) -> String {
     if raw.is_empty() {
         return String::new();
     }
-    // LastPass hex-encodes account URLs in binary blobs (e.g. "68747470733a2f2f...").
+    // Modern accounts with `url_encryption_enabled` store encrypted URLs starting with '!' or '#'.
+    if (raw[0] == b'!' || raw[0] == b'#') && raw.len() >= 29 {
+        if let Ok(pt) = decrypt_blob_field(raw, key) {
+            if let Ok(s) = String::from_utf8(pt) {
+                return s;
+            }
+        }
+    }
+    // Standard LastPass blobs hex-encode account URLs (e.g. "68747470733a2f2f...").
     if let Ok(hex_str) = std::str::from_utf8(raw) {
-        if hex_str.len() % 2 == 0 && hex_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if hex_str.len().is_multiple_of(2) && hex_str.bytes().all(|b| b.is_ascii_hexdigit()) {
             if let Ok(decoded) = hex::decode(hex_str) {
                 if let Ok(s) = String::from_utf8(decoded) {
                     return s;
@@ -213,6 +221,25 @@ pub fn parse_vault_blob(
     Ok(vault)
 }
 
+fn decrypt_symmetric_share_key(
+    sym_key_bytes: &[u8],
+    decryption_key: &DecryptionKey,
+) -> Result<[u8; KEY_LEN]> {
+    let dec = Zeroizing::new(decrypt_blob_field(sym_key_bytes, decryption_key.as_bytes())?);
+    if dec.len() == KEY_LEN {
+        let mut k = [0u8; KEY_LEN];
+        k.copy_from_slice(&dec);
+        Ok(k)
+    } else if dec.len() == KEY_LEN * 2 {
+        let raw = hex::decode(dec.as_slice())
+            .map_err(|e| LpError::Crypto(format!("invalid hex in symmetric share key: {e}")))?;
+        raw.try_into()
+            .map_err(|_| LpError::Crypto("invalid symmetric share key length".into()))
+    } else {
+        Err(LpError::Crypto("unexpected symmetric share key size".into()))
+    }
+}
+
 fn parse_share_chunk(
     data: &[u8],
     decryption_key: &DecryptionKey,
@@ -225,36 +252,41 @@ fn parse_share_chunk(
     let readonly = item_str(&items, 3) == "1";
     let can_administer = item_str(&items, 4) == "1";
 
-    // Attempt symmetric share key in field 6 first if present and non-empty (cached local blobs),
-    // otherwise unwrap field 1 with the user's RSA private key.
-    let share_key = if let Some(sym_key_bytes) = items.get(6).filter(|b| !b.is_empty()) {
-        let dec = Zeroizing::new(decrypt_blob_field(sym_key_bytes, decryption_key.as_bytes())?);
-        if dec.len() == KEY_LEN {
-            let mut k = [0u8; KEY_LEN];
-            k.copy_from_slice(&dec);
-            k
-        } else if dec.len() == KEY_LEN * 2 {
-            let raw = hex::decode(dec.as_slice())
-                .map_err(|e| LpError::Crypto(format!("invalid hex in symmetric share key: {e}")))?;
-            raw.try_into()
-                .map_err(|_| LpError::Crypto("invalid symmetric share key length".into()))?
-        } else {
-            return Err(LpError::Crypto("unexpected symmetric share key size".into()));
+    // Match `lastpass-cli/blob.c::share_parse`: unwrap the RSA-encrypted share key in field 1
+    // first. Real LastPass SHAR chunks often carry non-key metadata in later fields (e.g. field 6),
+    // so only fall back to symmetric field 6 if RSA decryption is unavailable or fails.
+    let share_key = if let Some(pk) = private_key.filter(|_| !rsa_enc_key_hex.trim().is_empty()) {
+        match pk.decrypt_share_key(&rsa_enc_key_hex) {
+            Ok(k) => k,
+            Err(rsa_err) => {
+                if let Some(sym_bytes) = items.get(6).filter(|b| !b.is_empty()) {
+                    decrypt_symmetric_share_key(sym_bytes, decryption_key).map_err(|_| {
+                        LpError::Crypto(format!("SHAR {id} RSA decrypt failed: {rsa_err}"))
+                    })?
+                } else {
+                    return Err(LpError::Crypto(format!(
+                        "SHAR {id} RSA decrypt failed: {rsa_err}"
+                    )));
+                }
+            }
         }
+    } else if let Some(sym_bytes) = items.get(6).filter(|b| !b.is_empty()) {
+        decrypt_symmetric_share_key(sym_bytes, decryption_key)?
     } else {
-        let pk = private_key.ok_or_else(|| {
-            LpError::Crypto("SHAR chunk encountered without RSA private key".into())
-        })?;
-        pk.decrypt_share_key(&rsa_enc_key_hex)?
+        return Err(LpError::Crypto(format!(
+            "SHAR {id} encountered without RSA private key"
+        )));
     };
 
-    // SHAR folder name is typically base64-encoded ciphertext encrypted with the share key.
+    // SHAR folder name is base64-encoded ciphertext encrypted with the share key
+    // (supports `!b64(iv)|b64(ct)` CBC, `#b64(nonce)|b64(ct+tag)` GCM, and legacy base64 ECB).
     let name = if enc_name_raw.is_empty() {
         format!("Shared-{id}")
     } else if let Ok(text) = std::str::from_utf8(enc_name_raw) {
-        if let Ok(pt) = decrypt_form_cbc_b64(text, &share_key) {
+        let trimmed = text.trim();
+        if let Ok(pt) = decrypt_form_cbc_b64(trimmed, &share_key) {
             String::from_utf8_lossy(&pt).into_owned()
-        } else if let Ok(raw_ct) = BASE64.decode(text.trim()) {
+        } else if let Ok(raw_ct) = BASE64.decode(trimmed) {
             let pt = decrypt_blob_field(&raw_ct, &share_key)?;
             String::from_utf8_lossy(&pt).into_owned()
         } else {
@@ -290,9 +322,15 @@ fn parse_account_chunk(
     }
 
     let id = item_str(&items, 0);
-    let name = item_decrypt_string(&items, 1, key)?;
-    let group = item_decrypt_string(&items, 2, key)?;
-    let url = decode_url_field(items[3]);
+    let mut name = item_decrypt_string(&items, 1, key)?;
+    if name.as_bytes().first() == Some(&16u8) {
+        name.clear();
+    }
+    let mut group = item_decrypt_string(&items, 2, key)?;
+    if group.as_bytes().first() == Some(&16u8) {
+        group.clear();
+    }
+    let url = decode_url_field(items[3], key);
     let note = item_decrypt_secret(&items, 4, key)?;
     let favorite = item_str(&items, 5) == "1";
     let username = item_decrypt_string(&items, 7, key)?;
@@ -401,9 +439,13 @@ mod tests {
         let vault = parse_vault_blob(&blob, &dk, Some(&private_key)).unwrap();
 
         assert_eq!(vault.version, 42);
-        assert_eq!(vault.shares.len(), 1);
+        assert_eq!(vault.shares.len(), 2);
         assert_eq!(vault.shares[0].name, "Shared-Engineering");
-        assert!(vault.accounts.len() >= 6);
+        assert!(!vault.shares[0].readonly);
+        assert_eq!(vault.shares[1].name, "Shared-Finance");
+        assert!(vault.shares[1].readonly);
+        assert_eq!(vault.writable_shares().len(), 1);
+        assert!(vault.accounts.len() >= 9);
 
         let github = vault
             .accounts
@@ -413,6 +455,7 @@ mod tests {
         assert_eq!(github.username, "ada@lovelace.dev");
         assert!(github.favorite);
         assert!(github.totp_secret.is_some());
+        assert!(!vault.is_account_readonly(github));
 
         let shared_prod = vault
             .accounts
@@ -420,6 +463,15 @@ mod tests {
             .find(|a| a.name == "Production Postgres")
             .expect("Shared account present");
         assert_eq!(shared_prod.share_name.as_deref(), Some("Shared-Engineering"));
+        assert!(!vault.is_account_readonly(shared_prod));
+
+        let shared_ro = vault
+            .accounts
+            .iter()
+            .find(|a| a.name == "Expense Portal (View Only)")
+            .expect("Read-only shared account present");
+        assert_eq!(shared_ro.share_name.as_deref(), Some("Shared-Finance"));
+        assert!(vault.is_account_readonly(shared_ro));
 
         let card = vault
             .accounts

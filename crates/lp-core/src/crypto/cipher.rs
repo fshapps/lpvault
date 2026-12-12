@@ -259,16 +259,26 @@ impl std::fmt::Debug for PrivateKey {
 }
 
 impl PrivateKey {
-    /// Decrypt LastPass's `privatekeyenc` hex string returned by `login.php`.
+    /// Decrypt LastPass's `privatekeyenc` string returned by `login.php`.
     ///
-    /// LastPass encrypts `LastPassPrivateKey<hex(pkcs8_der)>LastPassPrivateKey` using
-    /// AES-256-CBC with `key = decryption_key` and `iv = decryption_key[0..16]`.
-    pub fn from_lastpass_enc(private_key_enc_hex: &str, key: &DecryptionKey) -> Result<Self> {
-        let encrypted = hex::decode(private_key_enc_hex.trim())
-            .map_err(|e| LpError::Crypto(format!("invalid hex in privatekeyenc: {e}")))?;
+    /// Supports all LastPass `privatekeyenc` encodings (matching `lastpass-cli/cipher.c`):
+    /// - v2 AES-256-CBC: `!{b64(iv)}|{b64(ct)}`
+    /// - v3 AES-256-GCM: `#{b64(nonce)}|{b64(ct+tag)}` (or `!gcm|...`)
+    /// - v1 legacy hex: hex-encoded AES-256-CBC ciphertext with `iv = decryption_key[0..16]`
+    ///
+    /// In all cases, the plaintext wraps PKCS#8 DER hex inside
+    /// `LastPassPrivateKey<hex(pkcs8_der)>LastPassPrivateKey`.
+    pub fn from_lastpass_enc(private_key_enc: &str, key: &DecryptionKey) -> Result<Self> {
+        let trimmed = private_key_enc.trim();
+        let decrypted = if trimmed.starts_with('!') || trimmed.starts_with('#') {
+            Zeroizing::new(decrypt_form_cbc_b64(trimmed, key.as_bytes())?)
+        } else {
+            let encrypted = hex::decode(trimmed)
+                .map_err(|e| LpError::Crypto(format!("invalid hex in privatekeyenc: {e}")))?;
+            let iv = &key.as_bytes()[..16];
+            Zeroizing::new(decrypt_aes_cbc(&encrypted, key.as_bytes(), iv)?)
+        };
 
-        let iv = &key.as_bytes()[..16];
-        let decrypted = Zeroizing::new(decrypt_aes_cbc(&encrypted, key.as_bytes(), iv)?);
         let text = std::str::from_utf8(&decrypted)
             .map_err(|e| LpError::Crypto(format!("decrypted private key is not UTF-8: {e}")))?;
 
@@ -424,8 +434,22 @@ mod tests {
         let pkcs8 = rsa_key.to_pkcs8_der().unwrap();
         let dk = DecryptionKey::from_raw([0x55u8; KEY_LEN]);
 
-        let privatekeyenc = PrivateKey::encrypt_to_lastpass_enc(pkcs8.as_bytes(), &dk);
-        let unwrapped = PrivateKey::from_lastpass_enc(&privatekeyenc, &dk).unwrap();
+        // v1 legacy hex format
+        let privatekeyenc_v1 = PrivateKey::encrypt_to_lastpass_enc(pkcs8.as_bytes(), &dk);
+        let unwrapped_v1 = PrivateKey::from_lastpass_enc(&privatekeyenc_v1, &dk).unwrap();
+
+        // v2 CBC base64 marker format (!b64(iv)|b64(ct))
+        let wrapped = format!(
+            "{PRIVATE_KEY_START}{}{PRIVATE_KEY_END}",
+            hex::encode(pkcs8.as_bytes())
+        );
+        let privatekeyenc_v2 = encrypt_form_cbc_b64(wrapped.as_bytes(), dk.as_bytes());
+        let unwrapped_v2 = PrivateKey::from_lastpass_enc(&privatekeyenc_v2, &dk).unwrap();
+
+        // v3 GCM base64 marker format (#b64(nonce)|b64(ct+tag))
+        let (nonce, ct) = encrypt_aes_gcm(wrapped.as_bytes(), dk.as_bytes(), b"").unwrap();
+        let privatekeyenc_v3 = format!("#{}|{}", BASE64.encode(nonce), BASE64.encode(&ct));
+        let unwrapped_v3 = PrivateKey::from_lastpass_enc(&privatekeyenc_v3, &dk).unwrap();
 
         let share_key = [0xab; KEY_LEN];
         let share_key_hex = hex::encode(share_key);
@@ -433,10 +457,11 @@ mod tests {
             .to_public_key()
             .encrypt(&mut rng, Oaep::new::<Sha1>(), share_key_hex.as_bytes())
             .unwrap();
+        let encrypted_share_hex = hex::encode(encrypted_share);
 
-        let decrypted_share = unwrapped
-            .decrypt_share_key(&hex::encode(encrypted_share))
-            .unwrap();
-        assert_eq!(decrypted_share, share_key);
+        for unwrapped in [unwrapped_v1, unwrapped_v2, unwrapped_v3] {
+            let decrypted_share = unwrapped.decrypt_share_key(&encrypted_share_hex).unwrap();
+            assert_eq!(decrypted_share, share_key);
+        }
     }
 }

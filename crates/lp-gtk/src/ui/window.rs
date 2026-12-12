@@ -12,7 +12,6 @@ use lp_core::{KeyringStore, LoginOutcome, VaultCache};
 use crate::app_state::{runtime, ActiveSession, AppState, BgEvent};
 use crate::clipboard::ClipboardManager;
 use crate::session_monitor::{spawn_session_monitors, SessionLockEvent};
-use crate::ui::item_editor::show_item_editor;
 use crate::ui::login_view::LoginView;
 use crate::ui::preferences::show_preferences;
 use crate::ui::vault_view::VaultView;
@@ -155,7 +154,6 @@ pub fn build_window(app: &adw::Application, demo_mode: bool) -> adw::Application
         let clip = clipboard.clone();
         let lock_cb = do_lock.clone();
         let prefs_cb = do_prefs.clone();
-        let tx = bg_tx.clone();
         let win_weak = window.downgrade();
 
         key_ctrl.connect_key_pressed(move |_, key, _, mods| {
@@ -184,51 +182,7 @@ pub fn build_window(app: &adw::Application, demo_mode: bool) -> adw::Application
                     glib::Propagation::Stop
                 }
                 gdk::Key::n | gdk::Key::N => {
-                    let st_save = st.clone();
-                    let tx_save = tx.clone();
-                    let clear_secs = st.borrow().config.clipboard_clear_seconds;
-                    let on_save: Rc<dyn Fn(lp_core::Account, bool)> = Rc::new(move |mut acc, is_new| {
-                        let (is_demo, offline_only, client_opt, session_opt, enc_key) = {
-                            let s = st_save.borrow();
-                            let Some(active) = &s.active else { return; };
-                            (
-                                active.is_demo,
-                                active.offline_only,
-                                active.client.clone(),
-                                active.session.clone(),
-                                *active.decryption_key.as_bytes(),
-                            )
-                        };
-                        if is_demo || offline_only {
-                            if is_new && (acc.id.is_empty() || acc.id == "0") {
-                                acc.id = format!(
-                                    "local-{}",
-                                    std::time::SystemTime::now()
-                                        .duration_since(std::time::UNIX_EPOCH)
-                                        .map(|d| d.as_millis())
-                                        .unwrap_or(1)
-                                );
-                            }
-                            let tx = tx_save.clone();
-                            runtime().spawn(async move {
-                                let _ = tx.send(BgEvent::AccountSaved { account: Box::new(acc), is_new }).await;
-                            });
-                        } else if let (Some(client), Some(session)) = (client_opt, session_opt) {
-                            let tx = tx_save.clone();
-                            runtime().spawn(async move {
-                                match client.upsert_account(&session, &enc_key, &acc).await {
-                                    Ok(id) => {
-                                        acc.id = id;
-                                        let _ = tx.send(BgEvent::AccountSaved { account: Box::new(acc), is_new }).await;
-                                    }
-                                    Err(e) => {
-                                        let _ = tx.send(BgEvent::Error(format!("Save failed: {e}"))).await;
-                                    }
-                                }
-                            });
-                        }
-                    });
-                    show_item_editor(&vv.root, None, clip.clone(), clear_secs, on_save);
+                    vv.open_new_item_dialog();
                     glib::Propagation::Stop
                 }
                 gdk::Key::c | gdk::Key::C => {

@@ -129,12 +129,13 @@ impl Sidebar {
                     .iter()
                     .filter(|a| a.share_id.as_deref() == Some(share.id.as_str()))
                     .count();
-                self.append_item(
+                self.append_item_with_badge(
                     SidebarFilter::SharedFolder(share.id.clone()),
                     &share.name,
                     "folder-publicshare-symbolic",
                     count,
                     active_filter,
+                    share.readonly,
                 );
             }
         }
@@ -168,6 +169,18 @@ impl Sidebar {
         count: usize,
         active_filter: &SidebarFilter,
     ) {
+        self.append_item_with_badge(filter, title, icon_name, count, active_filter, false);
+    }
+
+    fn append_item_with_badge(
+        &self,
+        filter: SidebarFilter,
+        title: &str,
+        icon_name: &str,
+        count: usize,
+        active_filter: &SidebarFilter,
+        readonly: bool,
+    ) {
         let hbox = gtk::Box::new(Orientation::Horizontal, 10);
         hbox.set_margin_top(6);
         hbox.set_margin_bottom(6);
@@ -180,16 +193,26 @@ impl Sidebar {
         label.set_hexpand(true);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
 
+        hbox.append(&icon);
+        hbox.append(&label);
+
+        if readonly {
+            let lock_icon = gtk::Image::from_icon_name("changes-prevent-symbolic");
+            lock_icon.add_css_class("dim-label");
+            lock_icon.set_tooltip_text(Some("Read-only shared folder"));
+            hbox.append(&lock_icon);
+        }
+
         let count_lbl = gtk::Label::new(Some(&count.to_string()));
         count_lbl.add_css_class("dim-label");
         count_lbl.add_css_class("caption");
         count_lbl.set_valign(Align::Center);
-
-        hbox.append(&icon);
-        hbox.append(&label);
         hbox.append(&count_lbl);
 
         let row = gtk::ListBoxRow::builder().child(&hbox).build();
+        if readonly {
+            row.set_tooltip_text(Some(&format!("{title} (Read-only)")));
+        }
         let is_selected = &filter == active_filter;
         self.list_box.append(&row);
         self.row_filters.borrow_mut().push(filter);
