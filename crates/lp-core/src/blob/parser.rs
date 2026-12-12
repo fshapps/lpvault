@@ -71,26 +71,72 @@ fn item_str(items: &[&[u8]], idx: usize) -> String {
         .unwrap_or_default()
 }
 
-fn item_decrypt_string(items: &[&[u8]], idx: usize, key: &[u8; KEY_LEN]) -> Result<String> {
+fn item_decrypt_string(
+    items: &[&[u8]],
+    idx: usize,
+    key: &[u8; KEY_LEN],
+    account_id: &str,
+    share_id: Option<&str>,
+    field_name: &str,
+) -> String {
     let Some(raw) = items.get(idx) else {
-        return Ok(String::new());
+        return String::new();
     };
     if raw.is_empty() {
-        return Ok(String::new());
+        return String::new();
     }
-    let pt = Zeroizing::new(decrypt_blob_field(raw, key)?);
-    Ok(String::from_utf8_lossy(&pt).into_owned())
+    match decrypt_blob_field(raw, key) {
+        Ok(pt) => {
+            let pt = Zeroizing::new(pt);
+            String::from_utf8_lossy(&pt).into_owned()
+        }
+        Err(err) => {
+            tracing::warn!(
+                account_id = account_id,
+                share_id = share_id.unwrap_or(""),
+                field = field_name,
+                raw_len = raw.len(),
+                first_byte = format_args!("0x{:02x}", raw[0]),
+                error = %err,
+                "could not decrypt ACCT field; substituting empty string"
+            );
+            String::new()
+        }
+    }
 }
 
-fn item_decrypt_secret(items: &[&[u8]], idx: usize, key: &[u8; KEY_LEN]) -> Result<SecretString> {
+fn item_decrypt_secret(
+    items: &[&[u8]],
+    idx: usize,
+    key: &[u8; KEY_LEN],
+    account_id: &str,
+    share_id: Option<&str>,
+    field_name: &str,
+) -> SecretString {
     let Some(raw) = items.get(idx) else {
-        return Ok(SecretString::default());
+        return SecretString::default();
     };
     if raw.is_empty() {
-        return Ok(SecretString::default());
+        return SecretString::default();
     }
-    let pt = Zeroizing::new(decrypt_blob_field(raw, key)?);
-    Ok(SecretString::new(String::from_utf8_lossy(&pt).into_owned()))
+    match decrypt_blob_field(raw, key) {
+        Ok(pt) => {
+            let pt = Zeroizing::new(pt);
+            SecretString::new(String::from_utf8_lossy(&pt).into_owned())
+        }
+        Err(err) => {
+            tracing::warn!(
+                account_id = account_id,
+                share_id = share_id.unwrap_or(""),
+                field = field_name,
+                raw_len = raw.len(),
+                first_byte = format_args!("0x{:02x}", raw[0]),
+                error = %err,
+                "could not decrypt secret ACCT field; substituting empty string"
+            );
+            SecretString::default()
+        }
+    }
 }
 
 fn decode_url_field(raw: &[u8], key: &[u8; KEY_LEN]) -> String {
@@ -155,6 +201,11 @@ pub fn parse_vault_blob(
             b"SHAR" => {
                 match parse_share_chunk(chunk.data, decryption_key, private_key) {
                     Ok(share) => {
+                        tracing::info!(
+                            share_id = %share.id,
+                            readonly = share.readonly,
+                            "loaded SHAR shared folder"
+                        );
                         vault.shares.push(share);
                         share_ctx = ShareContext::Active(vault.shares.len() - 1);
                     }
@@ -180,6 +231,9 @@ pub fn parse_vault_blob(
                 }
             }
             b"ACFL" | b"ACOF" => {
+                if matches!(share_ctx, ShareContext::Skipped) {
+                    continue;
+                }
                 if let Some(last_acc) = vault.accounts.last_mut() {
                     let key = match &last_acc.share_id {
                         Some(sid) => vault
@@ -190,7 +244,12 @@ pub fn parse_vault_blob(
                             .unwrap_or_else(|| decryption_key.as_bytes()),
                         None => decryption_key.as_bytes(),
                     };
-                    if let Ok(field) = parse_custom_field_chunk(chunk.data, key) {
+                    if let Ok(field) = parse_custom_field_chunk(
+                        chunk.data,
+                        key,
+                        &last_acc.id,
+                        last_acc.share_id.as_deref(),
+                    ) {
                         last_acc.custom_fields.push(field);
                     }
                 }
@@ -322,29 +381,57 @@ fn parse_account_chunk(
     }
 
     let id = item_str(&items, 0);
-    let mut name = item_decrypt_string(&items, 1, key)?;
+    let sid = share_id.as_deref();
+    let mut name = item_decrypt_string(&items, 1, key, &id, sid, "name");
     if name.as_bytes().first() == Some(&16u8) {
         name.clear();
     }
-    let mut group = item_decrypt_string(&items, 2, key)?;
+    let mut group = item_decrypt_string(&items, 2, key, &id, sid, "group");
     if group.as_bytes().first() == Some(&16u8) {
         group.clear();
     }
     let url = decode_url_field(items[3], key);
-    let note = item_decrypt_secret(&items, 4, key)?;
+    let note = item_decrypt_secret(&items, 4, key, &id, sid, "note");
     let favorite = item_str(&items, 5) == "1";
-    let username = item_decrypt_string(&items, 7, key)?;
-    let password = item_decrypt_secret(&items, 8, key)?;
+    let username = item_decrypt_string(&items, 7, key, &id, sid, "username");
+    let password = item_decrypt_secret(&items, 8, key, &id, sid, "password");
     let pw_protect = item_str(&items, 9) == "1";
     let is_secure_note = item_str(&items, 11) == "1" || url == "http://sn";
     let last_touch = item_str(&items, 12);
-    let attach_key_raw = item_decrypt_secret(&items, 26, key).ok().filter(|s| !s.is_empty());
-    let note_type = item_decrypt_string(&items, 29, key).unwrap_or_default();
+    let attach_key_raw = items
+        .get(26)
+        .copied()
+        .filter(|raw| !raw.is_empty() && *raw != b"skipped")
+        .and_then(|raw| {
+            let pt = std::str::from_utf8(raw)
+                .ok()
+                .and_then(|s| decrypt_form_cbc_b64(s.trim(), key).ok())
+                .or_else(|| decrypt_blob_field(raw, key).ok())?;
+            let pt = Zeroizing::new(pt);
+            let s = String::from_utf8_lossy(&pt).into_owned();
+            (!s.is_empty()).then(|| SecretString::new(s))
+        });
+    let note_type = items
+        .get(29)
+        .copied()
+        .filter(|raw| !raw.is_empty())
+        .map(|raw| {
+            if (raw[0] == b'!' || raw[0] == b'#') && raw.len() >= 29 {
+                decrypt_blob_field(raw, key)
+                    .map(|pt| String::from_utf8_lossy(&pt).into_owned())
+                    .unwrap_or_else(|_| String::from_utf8_lossy(raw).into_owned())
+            } else {
+                String::from_utf8_lossy(raw).into_owned()
+            }
+        })
+        .unwrap_or_default();
     let last_modified_gmt = item_str(&items, 31);
     let created_gmt = item_str(&items, 34);
-    let totp_secret = item_decrypt_secret(&items, 36, key)
-        .ok()
-        .filter(|s| !s.is_empty());
+    // Index 35 = vulnerable, 36 = pwch, 37 = breached, 38 = template, 39 = totp
+    let totp_secret = {
+        let s = item_decrypt_secret(&items, 39, key, &id, sid, "totp");
+        (!s.is_empty()).then_some(s)
+    };
 
     let kind = if is_secure_note {
         if !note_type.is_empty() {
@@ -381,12 +468,19 @@ fn parse_account_chunk(
     })
 }
 
-fn parse_custom_field_chunk(data: &[u8], key: &[u8; KEY_LEN]) -> Result<CustomField> {
+fn parse_custom_field_chunk(
+    data: &[u8],
+    key: &[u8; KEY_LEN],
+    account_id: &str,
+    share_id: Option<&str>,
+) -> Result<CustomField> {
     let items = read_items(data)?;
     let name = item_str(&items, 0);
     let field_type = item_str(&items, 1);
     let value = match field_type.as_str() {
-        "email" | "tel" | "text" | "password" | "textarea" => item_decrypt_secret(&items, 2, key)?,
+        "email" | "tel" | "text" | "password" | "textarea" => {
+            item_decrypt_secret(&items, 2, key, account_id, share_id, &name)
+        }
         _ => SecretString::new(item_str(&items, 2)),
     };
     let checked = item_str(&items, 3) == "1";
@@ -479,6 +573,46 @@ mod tests {
             .find(|a| a.kind == ItemKind::PaymentCard)
             .expect("Payment card present");
         assert!(card.is_secure_note);
+    }
+
+    #[test]
+    fn tolerates_undecryptable_account_field_without_failing_vault() {
+        use crate::crypto::cipher::encrypt_blob_cbc;
+
+        let dk = DecryptionKey::from_raw([0x22u8; KEY_LEN]);
+        let key = dk.as_bytes();
+
+        let mut acct = Vec::new();
+        let push_item = |buf: &mut Vec<u8>, data: &[u8]| {
+            buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            buf.extend_from_slice(data);
+        };
+        push_item(&mut acct, b"4242"); // 0 id
+        push_item(&mut acct, &encrypt_blob_cbc(b"Partial Item", key)); // 1 name
+        push_item(&mut acct, &encrypt_blob_cbc(b"Work", key)); // 2 group
+        push_item(&mut acct, hex::encode("https://example.com").as_bytes()); // 3 url
+        push_item(&mut acct, b""); // 4 note
+        push_item(&mut acct, b"0"); // 5 fav
+        push_item(&mut acct, b""); // 6 sharedfromaid
+        push_item(&mut acct, &encrypt_blob_cbc(b"alice", key)); // 7 username
+        // 8 password: 16 bogus bytes -> triggers AES-ECB decryption/padding failure
+        push_item(&mut acct, &[0xde; 16]);
+        push_item(&mut acct, b"0"); // 9 pwprotect
+
+        let mut blob = Vec::new();
+        let push_chunk = |out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]| {
+            out.extend_from_slice(tag);
+            out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            out.extend_from_slice(payload);
+        };
+        push_chunk(&mut blob, b"LPAV", b"7");
+        push_chunk(&mut blob, b"ACCT", &acct);
+
+        let vault = parse_vault_blob(&blob, &dk, None).unwrap();
+        assert_eq!(vault.accounts.len(), 1);
+        assert_eq!(vault.accounts[0].name, "Partial Item");
+        assert_eq!(vault.accounts[0].username, "alice");
+        assert!(vault.accounts[0].password.is_empty());
     }
 
     #[test]

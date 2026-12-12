@@ -66,14 +66,17 @@ fn encode_acct(spec: &AcctSpec<'_>, key: &[u8; KEY_LEN]) -> Vec<u8> {
     push_item(&mut buf, b""); // 26 attachkey
     push_item(&mut buf, b"0"); // 27 attachpresent
     push_item(&mut buf, b"0"); // 28 individualshare
-    push_item(&mut buf, &enc(spec.note_type)); // 29 notetype
+    push_item(&mut buf, spec.note_type.as_bytes()); // 29 notetype (plaintext)
     push_item(&mut buf, b"0"); // 30 noalert
     push_item(&mut buf, b"1733950000"); // 31 last_modified_gmt
     push_item(&mut buf, b"0"); // 32 hasbeenshared
     push_item(&mut buf, b"1733950000"); // 33 last_pwchange_gmt
     push_item(&mut buf, b"1700000000"); // 34 created_gmt
     push_item(&mut buf, b"0"); // 35 vulnerable
-    push_item(&mut buf, &enc(spec.totp)); // 36 totp
+    push_item(&mut buf, b"0"); // 36 pwch
+    push_item(&mut buf, b"0"); // 37 breached
+    push_item(&mut buf, b""); // 38 template
+    push_item(&mut buf, &enc(spec.totp)); // 39 totp
     buf
 }
 
