@@ -82,3 +82,7 @@ cargo run -p lp-cli -- totp JBSWY3DPEHPK3PXP
 ## Disclaimer
 
 LPVault is an independent, unofficial open-source client and is not affiliated with or endorsed by LastPass.
+
+## License
+
+This project is licensed under the MIT License — see [LICENSE](LICENSE) for details.

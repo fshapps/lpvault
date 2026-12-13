@@ -4,7 +4,7 @@
   <name>LPVault</name>
   <summary>Native Linux client for LastPass</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>GPL-3.0-or-later</project_license>
+  <project_license>MIT</project_license>
   <description>
     <p>
       LPVault is a fast, memory-safe, Linux-native desktop client for LastPass
